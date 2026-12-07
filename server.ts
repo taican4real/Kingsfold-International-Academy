@@ -140,7 +140,10 @@ function handleGeminiError(error: any, defaultMsg: string): string {
 
     if (
       combined.includes("503") ||
+      combined.includes("504") ||
       combined.includes("429") ||
+      combined.includes("timed out") ||
+      combined.includes("timeout") ||
       combined.includes("high demand") ||
       combined.includes("overloaded") ||
       combined.includes("service unavailable") ||
@@ -160,7 +163,10 @@ function handleGeminiError(error: any, defaultMsg: string): string {
   }
   if (
     errMsg.includes("503") ||
+    errMsg.includes("504") ||
     errMsg.includes("429") ||
+    errMsg.includes("timed out") ||
+    errMsg.includes("timeout") ||
     errMsg.includes("high demand") ||
     errMsg.includes("overloaded") ||
     errMsg.includes("service unavailable") ||
