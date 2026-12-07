@@ -3,7 +3,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import nodemailer from "nodemailer";
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, GenerateContentResponse } from "@google/genai";
 
 dotenv.config();
 
@@ -29,57 +29,72 @@ let overloadedTimer: NodeJS.Timeout | null = null;
 function markPrimaryModelOverloaded() {
   if (!isPrimaryModelOverloaded) {
     isPrimaryModelOverloaded = true;
-    console.log("[Gemini Status] Primary model gemini-3.5-flash is temporarily busy. Activating proactive route optimization to use fallback models.");
+    console.log("[Gemini Status] Primary model is temporarily busy. Activating fallback models.");
   }
   if (overloadedTimer) {
     clearTimeout(overloadedTimer);
   }
-  // Cooldown period: check primary model status after 3 minutes
   overloadedTimer = setTimeout(() => {
     isPrimaryModelOverloaded = false;
-    console.log("[Gemini Status] Cooldown expired. Restoring key primary route gemini-3.5-flash.");
-  }, 3 * 60 * 1000);
+    console.log("[Gemini Status] Cooldown expired. Restoring primary route gemini-4-hydrogen.");
+  }, 2 * 60 * 1000);
 }
 
-async function callGeminiWithRetry(genAI: any, params: any, retries = 5) {
-  let attempt = 0;
-  const originalModel = params.model;
-  
-  // Decide the starting model based on past route performance
-  let currentModel = originalModel;
-  if (originalModel === "gemini-3.5-flash" && isPrimaryModelOverloaded) {
-    currentModel = "gemini-3.1-flash-lite";
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err: any = new Error("Gemini request timed out");
+      err.status = 504;
+      reject(err);
+    }, ms);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    clearTimeout(timer!);
   }
+}
 
+async function callGeminiWithRetry(genAI: GoogleGenAI, params: any, retries = 2): Promise<GenerateContentResponse> {
+  let attempt = 0;
+  const modelsSequence = isPrimaryModelOverloaded
+    ? ["gemini-3.1-flash-lite", "gemini-4-hydrogen"]
+    : ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+  
   while (attempt < retries) {
+    const currentModel = modelsSequence[attempt % modelsSequence.length];
     try {
-      // Dynamic fallback updates for retry paths
-      if (originalModel === "gemini-3.5-flash") {
-        if (attempt === 1) {
-          currentModel = "gemini-3.1-flash-lite";
-        } else if (attempt === 2) {
-          currentModel = "gemini-flash-latest";
-        } else if (attempt >= 3) {
-          currentModel = attempt % 2 === 1 ? "gemini-3.1-flash-lite" : "gemini-flash-latest";
-        }
+      const config = { ...(params.config || {}) };
+      if (currentModel === "gemini-4-hydrogen") {
+        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+      } else {
+        delete config.thinkingConfig;
       }
-      
+
       const callParams = {
         ...params,
-        model: currentModel
+        model: currentModel,
+        config,
       };
-      return await genAI.models.generateContent(callParams);
+      return await withTimeout(genAI.models.generateContent(callParams), 35000);
     } catch (err: any) {
       const errString = String(err?.message || err?.toString() || "").toLowerCase();
       const status = Number(err?.status || err?.statusCode || 0);
       
       const isTransient = 
         status === 503 || 
+        status === 504 ||
         status === 429 || 
         status === 500 ||
+        status === 404 ||
         errString.includes("503") || 
+        errString.includes("504") ||
         errString.includes("429") || 
         errString.includes("500") ||
+        errString.includes("timed out") ||
+        errString.includes("timeout") ||
+        errString.includes("not found") ||
         errString.includes("high demand") || 
         errString.includes("overloaded") || 
         errString.includes("service unavailable") || 
@@ -90,23 +105,21 @@ async function callGeminiWithRetry(genAI: any, params: any, retries = 5) {
         errString.includes("temporary");
 
       if (isTransient) {
-        // If the overloading occurred on gemini-3.5-flash, isolate it immediately to protect subsequent requests
-        if (currentModel === "gemini-3.5-flash") {
+        if (currentModel === "gemini-4-hydrogen") {
           markPrimaryModelOverloaded();
         }
-
         attempt++;
         if (attempt >= retries) throw err;
         
-        // Exponential backoff with random jitter (increases delay on subsequent retries)
-        const delay = Math.pow(2, attempt) * 1000 + Math.floor(Math.random() * 1000);
-        console.log(`[Gemini Status] Model ${currentModel} busy (Status: ${status}). Executing retry ${attempt}/${retries} in ${delay}ms...`);
+        const delay = 500 * attempt;
+        console.log(`[Gemini Status] Model ${currentModel} busy or unavailable (Status: ${status}). Retrying with next model in ${delay}ms...`);
         await new Promise(r => setTimeout(r, delay));
       } else {
         throw err;
       }
     }
   }
+  throw new Error("Exhausted Gemini retry attempts");
 }
 
 function handleGeminiError(error: any, defaultMsg: string): string {
@@ -162,10 +175,24 @@ function handleGeminiError(error: any, defaultMsg: string): string {
 
 async function startServer() {
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
+  // In AI Studio dev preview, nginx listens on 8080 and proxies to port 3000.
+  // In production (NODE_ENV=production), listen on process.env.PORT (e.g. 8080) or 3000.
+  const PORT = process.env.NODE_ENV === "production" ? (Number(process.env.PORT) || 3000) : 3000;
 
-  // JSON parsing
-  app.use(express.json());
+  // JSON parsing and form decoding
+  app.use(express.json({ limit: "10mb" }));
+  app.use(express.urlencoded({ extended: true, limit: "10mb" }));
+
+  // CORS and OPTIONS preflight handling
+  app.use((req, res, next) => {
+    res.header("Access-Control-Allow-Origin", "*");
+    res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+    res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization");
+    if (req.method === "OPTIONS") {
+      return res.sendStatus(200);
+    }
+    next();
+  });
 
   // AI Lesson Generator Route
   app.post("/api/generate-lesson", async (req, res) => {
@@ -223,7 +250,7 @@ async function startServer() {
 
       // Use the model
       const response = await callGeminiWithRetry(genAI, {
-        model: "gemini-3.5-flash",
+        model: "gemini-4-hydrogen",
         contents: prompt,
         config: {
           responseMimeType: "application/json"
@@ -282,7 +309,7 @@ async function startServer() {
       `;
 
       const response = await callGeminiWithRetry(genAI, {
-        model: "gemini-3.5-flash",
+        model: "gemini-4-hydrogen",
         contents: prompt,
         config: {
           responseMimeType: "application/json"
@@ -353,7 +380,7 @@ async function startServer() {
       `;
 
       const response = await callGeminiWithRetry(genAI, {
-        model: "gemini-3.5-flash",
+        model: "gemini-4-hydrogen",
         contents: prompt,
         config: {
           responseMimeType: "application/json"
@@ -518,13 +545,10 @@ async function startServer() {
       });
 
       const response = await callGeminiWithRetry(genAI, {
-        model: "gemini-3.5-flash",
+        model: "gemini-4-hydrogen",
         contents: contents,
         config: {
           systemInstruction: systemInstruction,
-          temperature: 0.7,
-          topP: 0.95,
-          topK: 40,
         }
       });
 
@@ -572,14 +596,22 @@ async function startServer() {
     });
   });
 
-  // Vite middleware for development
+  // Vite middleware for development (initialized concurrently so /api/* binds port 3000 immediately)
   if (process.env.NODE_ENV !== "production") {
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: "spa",
+    const viteReady = import("vite").then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: { middlewareMode: true },
+        appType: "spa",
+      })
+    );
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await viteReady;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
     });
-    app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath, {

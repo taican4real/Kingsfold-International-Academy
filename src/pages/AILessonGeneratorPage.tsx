@@ -146,6 +146,44 @@ export default function AILessonGeneratorPage() {
     }));
   };
 
+  const requestApiJson = async (url: string, payload: any, retries = 2): Promise<any> => {
+    let lastError: any = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        
+        const contentType = response.headers.get("content-type") || "";
+        if (!contentType.includes("application/json")) {
+          const textData = await response.text();
+          if (response.status === 404 || textData.includes("<!doctype html") || textData.includes("<html")) {
+            if (attempt < retries) {
+              await new Promise(r => setTimeout(r, 1000));
+              continue;
+            }
+            throw new Error("The AI generation service is temporarily initializing. Please click Generate again in a few moments.");
+          }
+          throw new Error(`Generation Service (${response.status}): ${textData.substring(0, 100)}`);
+        }
+        
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.error || "Failed to generate content");
+        }
+        return data;
+      } catch (err: any) {
+        lastError = err;
+        if (attempt < retries) {
+          await new Promise(r => setTimeout(r, 1000));
+        }
+      }
+    }
+    throw lastError || new Error("Failed to connect to the AI generation service.");
+  };
+
   const handleGenerateQuestions = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!questionFormData.topics.trim()) {
@@ -158,23 +196,7 @@ export default function AILessonGeneratorPage() {
     setQuestionsData(null);
 
     try {
-      const response = await fetch('/api/create-assessments', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(questionFormData)
-      });
-      
-      const contentType = response.headers.get("content-type");
-      if (!contentType || !contentType.includes("application/json")) {
-        const textData = await response.text();
-        throw new Error(`Server Error (${response.status}): ${textData.substring(0, 100)}`);
-      }
-      
-      const data = await response.json();
-      if (!response.ok) {
-         throw new Error(data.error || "Failed to generate questions");
-      }
-
+      const data = await requestApiJson('/api/create-assessments', questionFormData);
       let jsonStr = data.content;
       const match = jsonStr.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
       if (match) {
@@ -243,23 +265,7 @@ export default function AILessonGeneratorPage() {
     setRawLessonPlanText("");
 
     try {
-      const response = await fetch('/api/generate-lesson', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData)
-      });
-      
-      const contentType = response.headers.get("content-type");
-      if (!contentType || !contentType.includes("application/json")) {
-        const textData = await response.text();
-        throw new Error(`Server Error (${response.status}): ${textData.substring(0, 100)}`);
-      }
-      
-      const data = await response.json();
-      if (!response.ok) {
-         throw new Error(data.error || "Failed to generate lesson plan");
-      }
-
+      const data = await requestApiJson('/api/generate-lesson', formData);
       setRawLessonPlanText(data.content);
       
       // Attempt to parse JSON. Gemini might output Markdown blocks.
@@ -316,28 +322,12 @@ export default function AILessonGeneratorPage() {
     setError('');
 
     try {
-      const response = await fetch('/api/generate-note', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          lessonPlan: rawLessonPlanText,
-          topic: formData.topic,
-          subject: formData.subject,
-          gradeLevel: formData.gradeLevel
-        })
+      const data = await requestApiJson('/api/generate-note', {
+        lessonPlan: rawLessonPlanText,
+        topic: formData.topic,
+        subject: formData.subject,
+        gradeLevel: formData.gradeLevel
       });
-      
-      const contentType = response.headers.get("content-type");
-      if (!contentType || !contentType.includes("application/json")) {
-        const textData = await response.text();
-        throw new Error(`Server Error (${response.status}): ${textData.substring(0, 100)}`);
-      }
-      
-      const data = await response.json();
-      if (!response.ok) {
-         throw new Error(data.error || "Failed to generate lesson note");
-      }
-
       let jsonStr = data.content;
       const match = jsonStr.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
       if (match) {
@@ -721,8 +711,21 @@ export default function AILessonGeneratorPage() {
             </div>
             
             {error && (
-              <div className="bg-red/5 border border-red/20 text-red text-xs p-4 mb-6 rounded-md">
-                {error}
+              <div className="bg-red/5 border border-red/20 text-red text-xs p-4 mb-6 rounded-xl flex items-start justify-between gap-3 shadow-sm">
+                <div className="flex items-start gap-2.5">
+                  <span className="font-bold shrink-0 text-sm mt-0.5">⚠️</span>
+                  <div className="leading-relaxed">
+                    <p className="font-bold uppercase tracking-wider text-[11px] mb-0.5 text-wine">Notice</p>
+                    <p className="text-gray-700">{error}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setError('')}
+                  className="text-gray-400 hover:text-wine font-bold text-xs uppercase tracking-wider shrink-0 underline"
+                >
+                  Dismiss
+                </button>
               </div>
             )}
 

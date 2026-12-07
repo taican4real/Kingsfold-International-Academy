@@ -44,8 +44,13 @@ export default function Chatbot() {
         })
       });
 
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(`Unexpected server response (${response.status})`);
+      }
+
       const data = await response.json();
-      if (data.error) throw new Error(data.error);
+      if (!response.ok || data.error) throw new Error(data.error || 'Failed to get response');
 
       setMessages(prev => [...prev, { role: 'model', content: data.response }]);
     } catch (error) {
