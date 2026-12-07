@@ -7,6 +7,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { db } from '../lib/firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 
+declare const __APP_VERSION__: string;
+
 const DEFAULT_FOOTER = {
   aboutText: "Providing world-class British and Nigerian educational curriculum tailored to raise exceptional global leaders.",
   address: "Plot 1, His Glory Avenue, Legina (Bus Stop) Off Itokin Road, Adamo Ikorodu, Lagos.",
@@ -242,7 +244,10 @@ export default function Footer() {
 
         {/* Bottom */}
         <div className="mt-16 pt-8 border-t border-gray-200 flex flex-col md:flex-row justify-between items-center gap-4 text-xs uppercase font-semibold tracking-wider text-gray-400">
-          <p className="text-center md:text-left">© {new Date().getFullYear()} Kingsfold International Academy. All rights reserved.</p>
+          <p className="text-center md:text-left">
+            © {new Date().getFullYear()} Kingsfold International Academy. All rights reserved.
+            <span className="ml-2 text-gray-400/80">v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.1'}</span>
+          </p>
           <div className="flex flex-wrap justify-center gap-x-6 gap-y-3">
             <Link to="/privacy-policy" className="hover:text-[#6B0F1A] transition">Privacy Policy</Link>
             <Link to="/terms-of-service" className="hover:text-[#6B0F1A] transition">Terms of Service</Link>
