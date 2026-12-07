@@ -181,9 +181,12 @@ function handleGeminiError(error: any, defaultMsg: string): string {
 
 async function startServer() {
   const app = express();
+  const isProdServer =
+    process.env.NODE_ENV === "production" ||
+    Boolean(process.argv[1]?.endsWith("server.cjs"));
   // In AI Studio dev preview, nginx listens on 8080 and proxies to port 3000.
-  // In production (NODE_ENV=production), listen on process.env.PORT (e.g. 8080) or 3000.
-  const PORT = process.env.NODE_ENV === "production" ? (Number(process.env.PORT) || 3000) : 3000;
+  // In production (e.g. Render Web Service), listen on process.env.PORT or 3000.
+  const PORT = isProdServer ? (Number(process.env.PORT) || 3000) : 3000;
 
   // JSON parsing and form decoding
   app.use(express.json({ limit: "10mb" }));
@@ -603,7 +606,7 @@ async function startServer() {
   });
 
   // Vite middleware for development (initialized concurrently so /api/* binds port 3000 immediately)
-  if (process.env.NODE_ENV !== "production") {
+  if (!isProdServer) {
     const viteReady = import("vite").then(({ createServer: createViteServer }) =>
       createViteServer({
         server: { middlewareMode: true },
